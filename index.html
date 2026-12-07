@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Pokémon Teams</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script>
+  try {
+    const saved = localStorage.getItem("theme");
+    if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="side-head">
+      <h1>My teams</h1>
+      <button class="theme-toggle" id="themeToggle" type="button"></button>
+    </div>
+    <p class="count" id="count"></p>
+    <input class="search" id="search" type="search" placeholder="Search team, game, region or Pokémon" aria-label="Search teams">
+    <ul class="team-list" id="teamList"></ul>
+  </aside>
+  <main id="main" aria-live="polite">
+    <div class="state">Loading teams…</div>
+  </main>
+</div>
+
+<script>
+  // ---- Configuration ----
+  const API_BASE = "http://localhost:8000"; // your FastAPI address
+  const TEAMS_ENDPOINT = "/teams";          // route that returns list[TeamsResponse]
+
+  const TYPE_COLORS = {
+    normal: "#9a9a7a", fire: "#ee8130", water: "#6390f0", electric: "#f7c91e",
+    grass: "#5fb94a", ice: "#7fd4d4", fighting: "#c22e28", poison: "#a33ea1",
+    ground: "#d9b34f", flying: "#a98ff3", psychic: "#f95587", bug: "#a6b91a",
+    rock: "#b6a136", ghost: "#735797", dragon: "#6f35fc", dark: "#705746",
+    steel: "#8e8ea8", fairy: "#e48cac"
+  };
+  const typeColor = t => TYPE_COLORS[(t || "").toLowerCase()] || "#777";
+
+  let teams = [];
+  let selectedId = null;
+
+  const $ = id => document.getElementById(id);
+
+  function el(tag, props = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v);
+    }
+    for (const c of children) if (c) node.append(c);
+    return node;
+  }
+
+  function typeChip(t) {
+    const chip = el("span", { class: "type", text: t });
+    chip.style.background = typeColor(t);
+    return chip;
+  }
+
+  // True if the search text matches a Pokémon's species or nickname.
+  function matchesQuery(p, q) {
+    return !!q && [p.species, p.nickname].some(s => (s || "").toLowerCase().includes(q));
+  }
+
+  function spriteFor(p) { return p.sprite_HD || p.sprite || null; }
+
+  // ---- Sidebar ----
+  function renderList() {
+    const q = $("search").value.trim().toLowerCase();
+    const list = $("teamList");
+    list.replaceChildren();
+    const shown = teams.filter(t =>
+      [t.name, t.game, t.region].some(s => (s || "").toLowerCase().includes(q)) ||
+      t.pokemon.some(p => matchesQuery(p, q)));
+    $("count").textContent = `${shown.length} of ${teams.length} team${teams.length === 1 ? "" : "s"}`;
+
+    for (const t of shown) {
+      const sprites = el("div", { class: "mini-sprites" });
+      for (const p of t.pokemon) {
+        const src = p.sprite || p.sprite_HD;
+        if (src) sprites.append(el("img", { src, alt: p.species, loading: "lazy" }));
+      }
+      const btn = el("button", {
+        class: "team-btn",
+        "aria-current": String(t.id === selectedId),
+        onclick: () => select(t.id)
+      },
+        el("strong", { text: t.name }),
+        el("span", { text: `${t.game} · Gen ${t.generation}` }),
+        sprites
+      );
+      list.append(el("li", {}, btn));
+    }
+  }
+
+  // ---- Main panel ----
+  const TEAM_SIZE = 6;
+
+  function partyBar(n) {
+    const bar = el("div", { class: "party-bar", role: "img", "aria-label": `${n} of ${TEAM_SIZE} slots filled` });
+    for (let i = 0; i < TEAM_SIZE; i++) bar.append(el("i", { class: i < n ? "filled" : "" }));
+    return bar;
+  }
+
+  function emptySlot() {
+    return el("article", { class: "card slot-empty" },
+      el("div", {}, el("strong", { text: "Empty slot" }), el("span", { text: "Add a Pokémon to this team in your database." }))
+    );
+  }
+
+  function pokemonCard(p) {
+    const top = el("div", { class: "card-top" });
+    top.style.setProperty("--c1", typeColor(p.type1));
+    top.style.setProperty("--c2", typeColor(p.type2 || p.type1));
+    const src = spriteFor(p);
+    if (src) {
+      const img = el("img", { src, alt: p.nickname || p.species, loading: "lazy" });
+      if (!p.sprite_HD) img.classList.add("pixel");
+      img.addEventListener("error", () => {
+        img.replaceWith(el("span", { class: "noimg", text: p.species.charAt(0) }));
+      });
+      top.append(img);
+    } else {
+      top.append(el("span", { class: "noimg", text: p.species.charAt(0) }));
+    }
+    top.append(el("span", { class: "gen-tag", text: `Gen ${p.generation}` }));
+
+    const names = el("div", { class: "names" },
+      el("h3", { text: p.nickname || p.species }),
+      p.nickname ? el("p", { text: p.species }) : el("p", { text: "—" })
+    );
+
+    const types = el("div", { class: "types" }, typeChip(p.type1), p.type2 ? typeChip(p.type2) : null);
+
+    const dl = el("dl", {});
+    for (const [label, value] of [["Ability", p.ability], ["Item", p.held_item], ["Nature", p.nature]]) {
+      dl.append(el("dt", { text: label }), el("dd", { text: value || "—" }));
+    }
+
+    const moves = el("ul", { class: "moves", "aria-label": "Moves" });
+    for (const m of [p.move1, p.move2, p.move3, p.move4]) {
+      moves.append(el("li", m ? { text: m } : { class: "empty", text: "No move" }));
+    }
+
+    const q = $("search").value.trim().toLowerCase();
+    const card = el("article", { class: matchesQuery(p, q) ? "card match" : "card" },
+      top, el("div", { class: "card-body" }, names, types, dl, moves));
+    return card;
+  }
+
+  function renderTeam() {
+    const main = $("main");
+    const t = teams.find(x => x.id === selectedId);
+    main.replaceChildren();
+    if (!t) {
+      main.append(el("div", { class: "state", text: "Pick a team from the list to see its Pokémon." }));
+      return;
+    }
+    const head = el("div", { class: "team-head" },
+      el("h2", { text: t.name }),
+      el("div", { class: "meta" },
+        el("span", { class: "meta-pill" }, "Game: ", el("b", { text: t.game })),
+        el("span", { class: "meta-pill" }, "Generation: ", el("b", { text: String(t.generation) })),
+        el("span", { class: "meta-pill" }, "Region: ", el("b", { text: t.region })),
+        el("span", { class: "meta-pill" }, "Party: ", el("b", { text: `${t.pokemon.length} / ${TEAM_SIZE}` }))
+      ),
+      partyBar(t.pokemon.length)
+    );
+    main.append(head);
+
+    const grid = el("div", { class: "grid" });
+    for (const p of t.pokemon) grid.append(pokemonCard(p));
+    for (let i = t.pokemon.length; i < TEAM_SIZE; i++) grid.append(emptySlot());
+    main.append(grid);
+  }
+
+  function select(id) {
+    selectedId = id;
+    history.replaceState(null, "", "#team-" + id);
+    renderList();
+    renderTeam();
+  }
+
+  // ---- Load ----
+  async function load() {
+    try {
+      const res = await fetch(API_BASE + TEAMS_ENDPOINT);
+      if (!res.ok) throw new Error(`The API responded with status ${res.status}.`);
+      teams = await res.json();
+      teams.forEach(t => t.pokemon = t.pokemon || []);
+
+      const fromHash = parseInt((location.hash.match(/team-(\d+)/) || [])[1], 10);
+      selectedId = teams.some(t => t.id === fromHash) ? fromHash : (teams[0] && teams[0].id);
+
+      renderList();
+      renderTeam();
+      if (!teams.length) {
+        $("main").replaceChildren(el("div", { class: "state", text: "No teams found. Add a team to your database and reload." }));
+      }
+    } catch (err) {
+      $("main").replaceChildren(el("div", { class: "state error" },
+        `Couldn't load teams from ${API_BASE + TEAMS_ENDPOINT}. ${err.message} `,
+        "Check that FastAPI is running, the route path is correct, and CORS is enabled for this page."
+      ));
+      $("count").textContent = "";
+    }
+  }
+
+  // ---- Theme toggle ----
+  const SUN_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>';
+  const MOON_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+  const root = document.documentElement;
+  const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+  const isDark = () => root.dataset.theme ? root.dataset.theme === "dark" : systemDark.matches;
+
+  function updateToggle() {
+    const btn = $("themeToggle");
+    // The icon shows what the button will switch to: a sun in dark mode, a moon in light mode.
+    btn.innerHTML = isDark() ? SUN_ICON : MOON_ICON;
+    const label = isDark() ? "Switch to light mode" : "Switch to dark mode";
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("title", label);
+  }
+
+  $("themeToggle").addEventListener("click", () => {
+    const next = isDark() ? "light" : "dark";
+    root.dataset.theme = next;
+    try { localStorage.setItem("theme", next); } catch (e) {}
+    updateToggle();
+  });
+  systemDark.addEventListener("change", updateToggle);
+  updateToggle();
+
+  $("search").addEventListener("input", () => {
+    renderList();
+    renderTeam(); // refresh so matching Pokémon are highlighted
+  });
+  load();
+</script>
+</body>
+</html>
